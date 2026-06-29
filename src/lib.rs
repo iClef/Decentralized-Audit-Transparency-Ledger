@@ -8,6 +8,9 @@ use soroban_sdk::{
 /// Default maximum metadata size (1 KB). Used when no explicit cap is set.
 const DEFAULT_MAX_METADATA_SIZE: u32 = 1024;
 
+/// Maximum allowed category Symbol length in bytes (default, owner-configurable).
+const MAX_CATEGORY_LEN: u32 = 18;
+
 /// Maximum acceptable drift for ledger timestamps when logging new events.
 const MAX_TIMESTAMP_DRIFT_SECONDS: u64 = 3600;
 
@@ -121,6 +124,11 @@ pub enum DataKey {
     RequiredSignatures,
     ProposalCount,
     Proposal(u32),
+    SubmitterBlocklist(Address),
+    SubmitterAllowlist(Address),
+    AllowlistMode,
+    /// Per-contract max category Symbol length. Absent = MAX_CATEGORY_LEN.
+    CategoryMaxLen,
 }
 
 #[contracterror]
@@ -149,6 +157,8 @@ pub enum ContractError {
     NoEventsForType = 20,
     InvalidPaginationParams = 21,
     InvalidWasmHash = 22,
+    SubmitterBlocked = 23,
+    CategoryTooLong = 24,
 }
 
 #[contracttype]
@@ -547,6 +557,16 @@ impl AuditLedger {
             Self::compute_event_hash(&env, &event_id, &prev_hash, index, timestamp);
 
         let cat = category.unwrap_or(Symbol::new(&env, "general"));
+        {
+            let max_cat: u32 = env
+                .storage()
+                .instance()
+                .get(&DataKey::CategoryMaxLen)
+                .unwrap_or(MAX_CATEGORY_LEN);
+            if cat.to_string().to_bytes().len() > max_cat {
+                panic_with_error!(&env, ContractError::CategoryTooLong);
+            }
+        }
         let evt = Event {
             index,
             timestamp,
@@ -1401,6 +1421,15 @@ impl AuditLedger {
         env.storage()
             .instance()
             .set(&DataKey::GlobalMetadataMaxSize, &max_size);
+    }
+
+    /// Set the maximum allowed category Symbol length in bytes (owner-only).
+    /// Defaults to MAX_CATEGORY_LEN (18). Pass u32::MAX to disable the limit.
+    pub fn set_category_max_len(env: Env, caller: Address, max_len: u32) {
+        Self::require_initialized(&env);
+        caller.require_auth();
+        Self::require_owner_or_multisig(&env, &caller);
+        env.storage().instance().set(&DataKey::CategoryMaxLen, &max_len);
     }
 
     /// Set a per-event-type metadata size limit (owner-only).
